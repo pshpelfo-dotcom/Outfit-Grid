@@ -415,9 +415,9 @@ function drawGrid() {
         topHalf.style.background = entry.topColor;
         bottomHalf.style.background = entry.bottomColor;
         cell.append(topHalf, bottomHalf);
-        const topSong = sampleMode ? null : songsFor(key)[0];
+        const topArtists = sampleMode ? [] : artistsFor(key).slice(0, 2).map(a => a.artist);
         const extra = [weatherText(entry.weather), (entry.tags || []).join(", "),
-          topSong ? `listening to ${topSong.name} by ${topSong.artist}` : ""].filter(Boolean).join("; ");
+          topArtists.length ? `listening to ${topArtists.join(" and ")}` : ""].filter(Boolean).join("; ");
         cell.setAttribute("aria-label", `${niceDate(d)}: ${entry.topColor} over ${entry.bottomColor}${extra ? ". " + extra : ""}`);
         logged++;
       } else {
@@ -1123,14 +1123,16 @@ const saveMusic = () => { try { localStorage.setItem(MUSIC_KEY, JSON.stringify(m
 const redirectUri = () => location.origin + location.pathname;
 const spNote = $("sp-note");
 
-/* The songs for one day, grouped so repeats show as a play count,
-   most played first. */
-function songsFor(key) {
+/* The artists for one day, most played first. A song with two artists
+   counts for both. Each artist keeps the album cover of one of their
+   songs from that day as a small picture. */
+function artistsFor(key) {
   const counts = {};
   (music[key] || []).forEach(t => {
-    const id = t.id || t.name + t.artist;
-    counts[id] = counts[id] || { ...t, plays: 0 };
-    counts[id].plays++;
+    t.artist.split(", ").forEach(a => {
+      counts[a] = counts[a] || { artist: a, image: t.image, plays: 0 };
+      counts[a].plays++;
+    });
   });
   return Object.values(counts).sort((a, b) => b.plays - a.plays);
 }
@@ -1139,32 +1141,28 @@ function drawTracks(key) {
   const list = $("tracks");
   list.innerHTML = "";
   if (sampleMode) return;
-  const songs = songsFor(key);
-  if (!songs.length) {
-    if (sp.refresh) list.innerHTML = '<li class="note">No songs on record for this day.</li>';
+  const artists = artistsFor(key);
+  if (!artists.length) {
+    if (sp.refresh) list.innerHTML = '<li class="note">No listening on record for this day.</li>';
     return;
   }
-  songs.slice(0, 8).forEach(s => {
+  artists.slice(0, 8).forEach(s => {
     const li = document.createElement("li");
     if (s.image && s.image.startsWith("https://")) {
       const img = document.createElement("img"); img.src = s.image; img.alt = "";
       li.appendChild(img);
     }
     const text = document.createElement("span");
-    text.textContent = s.name + " ";
-    const artist = document.createElement("span");
-    artist.className = "artist"; artist.textContent = s.artist;
-    text.appendChild(artist);
+    text.textContent = s.artist;
     li.appendChild(text);
-    if (s.plays > 1) {
-      const c = document.createElement("span"); c.className = "count"; c.textContent = `×${s.plays}`;
-      li.appendChild(c);
-    }
+    const c = document.createElement("span"); c.className = "count";
+    c.textContent = `${s.plays} ${s.plays === 1 ? "play" : "plays"}`;
+    li.appendChild(c);
     list.appendChild(li);
   });
-  if (songs.length > 8) {
+  if (artists.length > 8) {
     const more = document.createElement("li"); more.className = "note";
-    more.textContent = `and ${songs.length - 8} more`;
+    more.textContent = `and ${artists.length - 8} more`;
     list.appendChild(more);
   }
 }
