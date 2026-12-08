@@ -1,0 +1,1301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Outfit grid</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..600&display=swap" rel="stylesheet">
+
+<!--
+  ==========================================================================
+  OUTFIT GRID: a wardrobe color archive
+  ==========================================================================
+  WHAT THIS IS (for someone who has never coded):
+  This single file is a small website. It does four things (the first
+  two are below; the other two are described further down in the code):
+    - It records each day's mood (1–5), whether you were seen by
+      people, a few tags for what the day held, and that day's weather,
+      then finds PATTERNS in how your colors shift with all of that.
+    - It turns the grid into SOUND: every day plays two synth notes,
+      darker clothes lower and lighter clothes higher, and the whole
+      grid can play back like a piece of music made from your memory.
+  The two core things:
+
+    1. SCAN: you stand in front of your laptop camera (or upload a mirror
+       selfie). The program reads the main color inside an upper box
+       (your top) and a lower box (your bottoms). It doesn't know or care
+       what the clothes are, only what color they are.
+    2. GRID: every scanned day becomes a small rectangle split in two:
+       top color above, bottoms color below. Seven days make a row
+       (Monday to Sunday), and each new week starts a new row. Days you
+       don't scan stay blank. Over time, the grid becomes a color
+       portrait of how you dress.
+
+  The file has three parts, in this order:
+    - STYLE (the CSS): how things look: colors, spacing, fonts.
+    - STRUCTURE (the HTML): what's on the page: the grid, buttons, camera.
+    - BEHAVIOR (the JavaScript): what happens when you click or scan,
+      plus the color-finding math.
+
+  WHERE YOUR DATA LIVES:
+  Everything is saved inside your web browser on this computer (using a
+  feature called "localStorage"). Nothing is uploaded anywhere, and the
+  camera picture itself is never saved, only the two colors. If you open
+  the page in a different browser or computer, it starts empty.
+  ==========================================================================
+-->
+
+<style>
+  /* ---------- COLOR AND TYPE SETTINGS ----------
+     These named values ("variables") are reused throughout the page, so
+     changing one here changes it everywhere. The page is meant to feel
+     like a white gallery wall: quiet, so your clothing colors are the
+     only strong color on screen. */
+  :root {
+    --wall: #FBFBF9;      /* page background */
+    --ink: #232322;       /* main text */
+    --soft: #74736C;      /* secondary text */
+    --line: #DCDBD5;      /* thin dividing lines */
+    --panel: #F1F1ED;     /* slightly darker areas */
+    --focus: #2B50C8;     /* outline shown when using the keyboard */
+    color-scheme: light;
+    font-family: "Archivo", "Helvetica Neue", Arial, sans-serif;
+    box-sizing: border-box;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* Dark mode: the same roles, with values for a dark screen. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --wall: #161615; --ink: #ECEBE6; --soft: #9C9B94;
+      --line: #34332F; --panel: #20201E; --focus: #93A9FF;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --wall: #161615; --ink: #ECEBE6; --soft: #9C9B94;
+    --line: #34332F; --panel: #20201E; --focus: #93A9FF;
+    color-scheme: dark;
+  }
+  *, *::before, *::after { box-sizing: inherit; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--wall); color: var(--ink); font-size: 16px; line-height: 1.5; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ---------- PAGE LAYOUT ----------
+     Wide screens: the grid on the left, the scanner on the right.
+     Narrow screens: the grid on top, the scanner below. */
+  main { max-width: 1040px; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  header h1 { font-stretch: 75%; font-weight: 600; font-size: 1.05rem; letter-spacing: 0.01em; margin: 0; }
+  header p { margin: 0.15rem 0 0; color: var(--soft); font-size: 0.9rem; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: 4rem; margin-top: 3rem; align-items: start; }
+  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; gap: 3rem; } }
+
+  /* ---------- THE GRID (the main artwork) ---------- */
+  .stage { display: flex; flex-direction: column; align-items: center; }
+  .grid {
+    display: grid;
+    grid-template-columns: 2.6rem repeat(7, minmax(0, 1fr));
+    gap: 4px; width: min(100%, 320px);
+  }
+  .grid.seamless { gap: 0; }
+  .weekday { font-size: 0.75rem; color: var(--soft); text-align: center; padding-bottom: 0.3rem; }
+  .month { font-size: 0.75rem; color: var(--soft); font-stretch: 75%; align-self: start; padding-right: 0.5rem; text-align: right; }
+  /* Each day is a button so it can be clicked or reached with the keyboard. */
+  .day {
+    aspect-ratio: 1 / 2; padding: 0; border: 0; background: transparent;
+    display: flex; flex-direction: column; cursor: pointer;
+    border-radius: 2px; overflow: hidden;
+  }
+  .day span { flex: 1; display: block; }
+  .seamless .day { border-radius: 0; }
+  .day.selected { outline: 2px solid var(--ink); outline-offset: 2px; }
+  /* The playhead: the day currently sounding during playback. */
+  .day.playing { outline: 2px solid var(--ink); outline-offset: 1px; transform: scale(1.12); position: relative; z-index: 1; }
+  @media (prefers-reduced-motion: reduce) { .day.playing { transform: none; } }
+  .controls { width: min(100%, 320px); margin-top: 1rem; display: flex; gap: 0.5rem 1rem; flex-wrap: wrap; align-items: center; font-size: 0.85rem; color: var(--soft); }
+  .controls .act { padding: 0.35rem 0.8rem; font-size: 0.85rem; }
+  .sample-flag { width: min(100%, 320px); font-size: 0.8rem; color: var(--ink); background: var(--panel); border-radius: 4px; padding: 0.4rem 0.6rem; margin-bottom: 1rem; }
+  /* Mood and seen: rows of small toggle buttons. */
+  .choices { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+  .caption {
+    width: min(100%, 320px); margin-top: 1.25rem;
+    display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+    font-size: 0.85rem; color: var(--soft);
+  }
+  .caption output { color: var(--ink); min-height: 1.3em; }
+  .toggle { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+
+  /* ---------- THE SCANNER ---------- */
+  h2 { font-size: 1.05rem; font-weight: 600; margin: 0 0 1rem; font-stretch: 75%; }
+  label.field { display: block; font-size: 0.85rem; color: var(--soft); margin: 1rem 0 0.3rem; }
+  input[type="date"] {
+    font: inherit; color: var(--ink); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 4px; padding: 0.5rem 0.6rem; width: 100%;
+  }
+  button.act {
+    font: inherit; font-size: 0.9rem; color: var(--ink); background: transparent;
+    border: 1px solid var(--ink); border-radius: 4px; padding: 0.45rem 0.9rem; cursor: pointer;
+  }
+  button.act.solid { background: var(--ink); color: var(--wall); }
+  button.act.quiet { border-color: var(--line); color: var(--soft); }
+  .row-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 1rem; }
+  .note { font-size: 0.85rem; color: var(--soft); margin: 0.6rem 0 0; }
+  .msg { font-size: 0.85rem; min-height: 1.3em; margin-top: 0.6rem; }
+
+  /* The camera view. The two dashed boxes show where colors are read. */
+  .cam { position: relative; background: var(--panel); border-radius: 4px; overflow: hidden; aspect-ratio: 4 / 3; margin-top: 1rem; }
+  .cam video, .cam canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cam video { transform: scaleX(-1); } /* mirror, like looking in a mirror */
+  .cam canvas { display: none; cursor: crosshair; }
+  .cam.frozen video { display: none; }
+  .cam.frozen canvas { display: block; }
+  .cam .idle {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    font-size: 0.85rem; color: var(--soft); text-align: center; padding: 1rem;
+  }
+  .cam.live .idle, .cam.frozen .idle { display: none; }
+  .box {
+    position: absolute; left: 32%; width: 36%; border: 1.5px dashed rgba(255,255,255,0.95);
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.35); border-radius: 3px; pointer-events: none; display: none;
+  }
+  .cam.live .box, .cam.frozen .box { display: block; }
+  .box.top { top: 22%; height: 26%; }
+  .box.bottom { top: 62%; height: 28%; }
+  .box span { position: absolute; top: 4px; left: 6px; font-size: 0.7rem; color: #fff; text-shadow: 0 0 3px rgba(0,0,0,0.8); }
+
+  /* The two colors read from the boxes, shown as a mini day cell. */
+  .readout { display: flex; align-items: center; gap: 1rem; margin-top: 1rem; min-height: 4rem; }
+  .mini { width: 2rem; height: 4rem; border-radius: 2px; overflow: hidden; display: flex; flex-direction: column; flex: none; box-shadow: inset 0 0 0 1px var(--line); }
+  .mini span { flex: 1; }
+  .readout p { margin: 0; font-size: 0.85rem; color: var(--soft); }
+  .upload { font-size: 0.85rem; }
+
+  /* Situation tags: small toggle buttons for what the day held. */
+  .tags { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .tag {
+    font: inherit; font-size: 0.85rem; color: var(--ink); background: transparent;
+    border: 1px solid var(--line); border-radius: 999px; padding: 0.2rem 0.75rem; cursor: pointer;
+  }
+  .tag[aria-pressed="true"] { background: var(--ink); color: var(--wall); border-color: var(--ink); }
+  .newtag { font: inherit; font-size: 0.85rem; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 0.2rem 0.75rem; width: 8.5rem; }
+  .weather { font-size: 0.85rem; color: var(--soft); margin-top: 0.8rem; min-height: 1.3em; }
+
+  /* Spotify listening for the selected day. */
+  .music { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+  .music input[type="text"] {
+    font: inherit; font-size: 0.85rem; color: var(--ink); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 4px; padding: 0.4rem 0.6rem; width: 100%;
+  }
+  .tracks { list-style: none; padding: 0; margin: 0.6rem 0 0; }
+  .tracks li { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0; font-size: 0.85rem; }
+  .tracks img { width: 2rem; height: 2rem; border-radius: 2px; object-fit: cover; flex: none; }
+  .tracks .artist { color: var(--soft); }
+  .tracks .count { color: var(--soft); margin-left: auto; font-size: 0.8rem; }
+
+  /* ---------- PATTERNS ----------
+     Each group of days (rainy days, studio days, Mondays...) gets a row:
+     its name, a strip of those days' cells, the average of their colors,
+     and one sentence comparing it to your usual. */
+  .patterns { margin-top: 4rem; border-top: 1px solid var(--line); padding-top: 2rem; }
+  .patterns > p { font-size: 0.9rem; color: var(--soft); margin: 0 0 1.5rem; max-width: 60ch; }
+  .pgroup { margin-bottom: 2rem; }
+  .pgroup h3 { font-size: 0.85rem; font-weight: 500; color: var(--soft); margin: 0 0 0.75rem; }
+  .prow {
+    display: grid; grid-template-columns: 9rem minmax(0, 1fr) 2rem minmax(0, 18rem);
+    gap: 1rem; align-items: center; padding: 0.5rem 0; border-bottom: 1px solid var(--line);
+  }
+  @media (max-width: 760px) { .prow { grid-template-columns: 1fr 2rem; } .prow .strip, .prow .says { grid-column: 1 / -1; } }
+  .prow .name { font-size: 0.9rem; }
+  .prow .name small { color: var(--soft); font-size: 0.8rem; margin-left: 0.3rem; }
+  .strip { display: flex; gap: 2px; flex-wrap: wrap; }
+  .strip .mini { width: 0.7rem; height: 1.4rem; box-shadow: none; border-radius: 1px; }
+  .prow .avg { width: 2rem; height: 4rem; }
+  .says { font-size: 0.85rem; color: var(--soft); }
+  .says strong { color: var(--ink); font-weight: 500; }
+</style>
+</head>
+
+<body>
+<main>
+  <header>
+    <h1>Outfit grid</h1>
+    <p>A color record of what I wear, one day at a time.</p>
+  </header>
+
+  <div class="layout">
+    <!-- ===== THE GRID ===== -->
+    <section class="stage" aria-label="Outfit color grid">
+      <div class="sample-flag" id="sample-flag" hidden>Showing made-up sample data. Your real days are safe and come back when you turn it off.</div>
+      <div class="grid" id="grid"></div>
+      <div class="caption">
+        <output id="info" aria-live="polite"></output>
+      </div>
+      <div class="controls">
+        <button class="act solid" id="play">Play the grid</button>
+        <label class="toggle"><input type="checkbox" id="hover-sound" checked> Sound on hover</label>
+        <label class="toggle"><input type="checkbox" id="seamless"> Remove gaps</label>
+        <label class="toggle"><input type="checkbox" id="sample"> Sample data</label>
+      </div>
+    </section>
+
+    <!-- ===== THE SCANNER ===== -->
+    <section aria-labelledby="scan-h">
+      <h2 id="scan-h">Scan an outfit</h2>
+      <label class="field" for="log-date" style="margin-top:0">Date</label>
+      <input type="date" id="log-date">
+
+      <div class="cam" id="cam">
+        <video id="video" playsinline muted></video>
+        <canvas id="still" aria-label="Captured frame. Click your top or bottoms to resample that color."></canvas>
+        <div class="idle">Turn on the camera, or upload a mirror selfie.</div>
+        <div class="box top"><span>top</span></div>
+        <div class="box bottom"><span>bottoms</span></div>
+      </div>
+
+      <div class="row-actions">
+        <button class="act" id="cam-start">Turn on camera</button>
+        <button class="act solid" id="cam-snap" hidden>Scan</button>
+        <button class="act quiet" id="cam-retake" hidden>Scan again</button>
+        <button class="act quiet" id="cam-stop" hidden>Camera off</button>
+      </div>
+      <p class="note" id="cam-note">Stand back so your top fills the upper box and your bottoms fill the lower one.</p>
+
+      <label class="field" for="photo">Or upload a photo (good for past days)</label>
+      <input class="upload" type="file" id="photo" accept="image/*">
+
+      <div class="readout" id="readout"></div>
+
+      <label class="field" id="mood-label">Mood</label>
+      <div class="choices" id="mood" role="group" aria-labelledby="mood-label"></div>
+
+      <label class="field" id="seen-label">Seen</label>
+      <div class="choices" id="seen" role="group" aria-labelledby="seen-label"></div>
+
+      <label class="field" id="tags-label">What the day held</label>
+      <div class="tags" id="tags" aria-labelledby="tags-label"></div>
+      <div class="weather" id="weather" aria-live="polite"></div>
+
+      <div class="music">
+        <label class="field" style="margin-top:0" id="music-label">Listening</label>
+        <div id="sp-setup" hidden>
+          <label class="field" for="sp-client" style="margin-top:0.3rem">Spotify Client ID</label>
+          <input type="text" id="sp-client" autocomplete="off" spellcheck="false" placeholder="Paste from your Spotify developer app">
+        </div>
+        <div class="row-actions" style="margin-top:0.6rem">
+          <button class="act" id="sp-connect">Connect Spotify</button>
+          <button class="act quiet" id="sp-sync" hidden>Sync listening</button>
+          <button class="act quiet" id="sp-disconnect" hidden>Disconnect</button>
+        </div>
+        <p class="note" id="sp-note"></p>
+        <ul class="tracks" id="tracks" aria-labelledby="music-label"></ul>
+      </div>
+
+      <div class="row-actions">
+        <button class="act solid" id="save-day">Save day</button>
+        <button class="act quiet" id="clear-day">Clear this day</button>
+      </div>
+      <div class="msg" id="log-msg" role="status"></div>
+    </section>
+  </div>
+
+  <!-- ===== PATTERNS ===== -->
+  <section class="patterns" aria-labelledby="pat-h">
+    <h2 id="pat-h">Patterns</h2>
+    <p>How your colors shift with the weather and what your days hold. Each row compares a group of days to all your scanned days. Groups appear once they have at least two days.</p>
+    <div id="pattern-list"></div>
+  </section>
+</main>
+
+<script>
+/* ==========================================================================
+   BEHAVIOR
+   ========================================================================== */
+
+/* ---------- 1. SAVING AND LOADING ----------
+   "days" holds one record per scanned date, like:
+     "2026-12-08": {
+        topColor: "#aa1d23", bottomColor: "#334b79",
+        tags: ["class", "studio"],
+        mood: 4,                       (1 = low, 5 = high)
+        seen: true,                    (around people, or not)
+        weather: { high: 41, low: 30, rain: 0.2, sky: "rain" }
+     }
+   "tagList" is every situation tag you've used, so new ones stick around.
+   It's all saved in the browser under the name below. */
+const STORAGE_KEY = "outfit-grid-v1";
+const DEFAULT_TAGS = ["class", "studio", "shop", "critique", "work", "going out", "home", "travel"];
+let days = {};
+let tagList = [...DEFAULT_TAGS];
+
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    days = saved.days || {};
+    if (Array.isArray(saved.tagList)) tagList = saved.tagList;
+  } catch (e) { days = {}; } /* If the browser blocks storage, start empty. */
+  /* Keep only days that have both colors. */
+  for (const k of Object.keys(days)) if (!days[k].topColor || !days[k].bottomColor) delete days[k];
+}
+function save() {
+  if (sampleMode) return true; /* sample data is never saved */
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ days, tagList })); return true; }
+  catch (e) { return false; }
+}
+
+/* ---------- 2. DATE HELPERS ----------
+   Dates are stored as text like "2026-12-08". These small functions
+   convert between that text and real dates, and find the Monday that
+   starts any week. */
+const pad = n => String(n).padStart(2, "0");
+const toKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fromKey = k => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const mondayOf = d => addDays(d, -((d.getDay() + 6) % 7)); /* JS weeks start Sunday; this shifts to Monday */
+const niceDate = d => d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+/* ---------- 3. DRAWING THE GRID ----------
+   The grid runs from the week of your first scanned day up to this week.
+   Each row is one week, Monday to Sunday. A scanned day is split: top
+   color above, bottoms color below. A day you didn't scan stays blank,
+   but still takes up its spot, so every row is a true week. */
+const gridEl = document.getElementById("grid");
+const infoEl = document.getElementById("info");
+let selectedKey = null;
+
+function drawGrid() {
+  gridEl.innerHTML = "";
+
+  /* Column headings: one empty corner, then the weekday initials. */
+  gridEl.appendChild(document.createElement("span"));
+  ["M", "T", "W", "T", "F", "S", "S"].forEach(letter => {
+    const h = document.createElement("span");
+    h.className = "weekday"; h.textContent = letter; h.setAttribute("aria-hidden", "true");
+    gridEl.appendChild(h);
+  });
+
+  /* Work out which weeks to show: from your first scanned week, but
+     always at least the last 12 weeks, so the grid reads as a field
+     waiting to be filled rather than a single row. */
+  const MIN_WEEKS = 12;
+  const today = new Date();
+  const keys = Object.keys(days).sort();
+  const first = keys.length ? fromKey(keys[0]) : today;
+  const lastLogged = keys.length ? fromKey(keys[keys.length - 1]) : today;
+  const last = lastLogged > today ? lastLogged : today;
+  const lastWeek = mondayOf(last);
+  const earliest = addDays(lastWeek, -7 * (MIN_WEEKS - 1));
+  const firstWeek = mondayOf(first) < earliest ? mondayOf(first) : earliest;
+  let weekStart = firstWeek;
+  let total = 0, logged = 0;
+
+  while (weekStart <= lastWeek) {
+    /* Month label at the start of a row, when a new month begins. */
+    const label = document.createElement("span");
+    label.className = "month";
+    const week = [...Array(7)].map((_, i) => addDays(weekStart, i));
+    const firstOfMonth = week.find(d => d.getDate() === 1);
+    if (firstOfMonth || weekStart.getTime() === firstWeek.getTime()) {
+      label.textContent = (firstOfMonth || weekStart).toLocaleDateString(undefined, { month: "short" });
+    }
+    gridEl.appendChild(label);
+
+    /* The seven days of this week. */
+    week.forEach(d => {
+      const key = toKey(d);
+      const entry = days[key];
+      const cell = document.createElement("button");
+      cell.className = "day" + (key === selectedKey ? " selected" : "");
+      cell.dataset.key = key;
+      if (entry) {
+        const topHalf = document.createElement("span");
+        const bottomHalf = document.createElement("span");
+        topHalf.style.background = entry.topColor;
+        bottomHalf.style.background = entry.bottomColor;
+        cell.append(topHalf, bottomHalf);
+        const topArtists = sampleMode ? [] : artistsFor(key).slice(0, 2).map(a => a.artist);
+        const extra = [weatherText(entry.weather), (entry.tags || []).join(", "),
+          topArtists.length ? `listening to ${topArtists.join(" and ")}` : ""].filter(Boolean).join("; ");
+        cell.setAttribute("aria-label", `${niceDate(d)}: ${entry.topColor} over ${entry.bottomColor}${extra ? ". " + extra : ""}`);
+        logged++;
+      } else {
+        cell.setAttribute("aria-label", `${niceDate(d)}: not scanned`);
+      }
+      /* Count days from your first scan up to today, for the caption. */
+      if (d <= today && keys.length && d >= first) total++;
+
+      /* Hovering (or tabbing to) a day shows its details under the grid,
+         and plays its two notes if "Sound on hover" is on.
+         Clicking it opens that date in the scanner, to redo or clear it. */
+      const show = () => { infoEl.textContent = cell.getAttribute("aria-label"); };
+      cell.addEventListener("mouseenter", () => {
+        show();
+        if (entry && $("hover-sound").checked && !playing) playDay(entry);
+      });
+      cell.addEventListener("focus", show);
+      cell.addEventListener("mouseleave", showSummary);
+      cell.addEventListener("click", () => openDay(key));
+      gridEl.appendChild(cell);
+    });
+    weekStart = addDays(weekStart, 7);
+  }
+  gridEl.dataset.total = total;
+  gridEl.dataset.logged = logged;
+  showSummary();
+}
+
+/* The resting caption: how many days are scanned so far. */
+function showSummary() {
+  const t = Number(gridEl.dataset.total || 0), l = Number(gridEl.dataset.logged || 0);
+  infoEl.textContent = l ? `${l} of ${t} days scanned` : "Scan an outfit to start the grid";
+}
+
+/* The "Remove gaps" switch: the grid reads as one continuous field,
+   each week a stripe of tops over a stripe of bottoms, like woven fabric. */
+document.getElementById("seamless").addEventListener("change", e => {
+  gridEl.classList.toggle("seamless", e.target.checked);
+});
+
+/* ---------- 4. FINDING THE MAIN COLOR (k-means clustering) ----------
+   How the computer finds "the main color" inside a box:
+     a. Read the color of every other pixel inside the box.
+     b. Make 3 starting guesses for the main colors.
+     c. Sort every pixel into the group whose guess it's closest to.
+     d. Move each guess to the average color of its group.
+     e. Repeat c and d a dozen times. The guesses settle on the colors
+        that really dominate the box.
+   The biggest group wins. Using groups instead of a plain average means
+   a shadow or a logo doesn't muddy the result into brown-grey. */
+function mainColor(ctx, w, h, box, k = 3) {
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const pixels = [];
+  for (let y = Math.floor(h * box.y0); y < h * box.y1; y += 2) {
+    for (let x = Math.floor(w * box.x0); x < w * box.x1; x += 2) {
+      const i = (y * w + x) * 4;
+      pixels.push([data[i], data[i + 1], data[i + 2]]);
+    }
+  }
+  if (!pixels.length) return null;
+
+  /* Starting guesses: spread evenly from darkest to lightest pixel. */
+  const byLight = [...pixels].sort((a, b) => (a[0] + a[1] + a[2]) - (b[0] + b[1] + b[2]));
+  let centers = [...Array(k)].map((_, i) => [...byLight[Math.floor((i + 0.5) * byLight.length / k)]]);
+  const groupOf = new Array(pixels.length).fill(0);
+
+  for (let round = 0; round < 12; round++) {
+    /* Sort each pixel into its nearest group. */
+    pixels.forEach((p, i) => {
+      let best = 0, bestDist = Infinity;
+      centers.forEach((c, j) => {
+        const dist = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2;
+        if (dist < bestDist) { bestDist = dist; best = j; }
+      });
+      groupOf[i] = best;
+    });
+    /* Move each guess to the average of its group. */
+    const sums = centers.map(() => [0, 0, 0, 0]);
+    pixels.forEach((p, i) => { const s = sums[groupOf[i]]; s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++; });
+    centers = sums.map((s, j) => s[3] ? [s[0] / s[3], s[1] / s[3], s[2] / s[3]] : centers[j]);
+  }
+
+  /* Return the color of the biggest group. */
+  const counts = centers.map(() => 0);
+  groupOf.forEach(g => counts[g]++);
+  return toHex(centers[counts.indexOf(Math.max(...counts))]);
+}
+const toHex = c => "#" + c.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+
+/* ---------- 5. THE CAMERA ----------
+   a. "Turn on camera" asks the browser for the webcam.
+   b. "Scan" freezes one frame and reads both dashed boxes.
+   c. If a box landed on skin or wall, click the frozen frame on the
+      right spot: clicking the upper half resets the top color, the
+      lower half resets the bottoms.
+   The camera reads whatever's on the outside, so scan before the
+   jacket goes on if you want your base layer in the grid. */
+const TOP_BOX = { x0: 0.32, x1: 0.68, y0: 0.22, y1: 0.48 };
+const BOTTOM_BOX = { x0: 0.32, x1: 0.68, y0: 0.62, y1: 0.90 };
+const camEl = document.getElementById("cam");
+const video = document.getElementById("video");
+const still = document.getElementById("still");
+const sctx = still.getContext("2d", { willReadFrequently: true });
+const camNote = document.getElementById("cam-note");
+const $ = id => document.getElementById(id);
+let stream = null;
+let scan = { topColor: null, bottomColor: null }; /* the colors waiting to be saved */
+
+function showButtons(state) {
+  /* state is "off", "live" (camera running) or "frozen" (frame captured) */
+  $("cam-start").hidden = state !== "off";
+  $("cam-snap").hidden = state !== "live";
+  $("cam-retake").hidden = state !== "frozen" || !stream;
+  $("cam-stop").hidden = state === "off" || !stream;
+}
+
+$("cam-start").addEventListener("click", async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 960, height: 720, facingMode: "user" }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    camEl.classList.add("live"); camEl.classList.remove("frozen");
+    showButtons("live");
+    camNote.textContent = "Stand back so your top fills the upper box and your bottoms fill the lower one.";
+  } catch (err) {
+    camNote.textContent = "The camera isn’t available. Allow camera access in your browser, or upload a mirror selfie below.";
+  }
+});
+
+$("cam-stop").addEventListener("click", () => {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  camEl.classList.remove("live", "frozen");
+  showButtons("off");
+});
+
+/* Freeze a frame. The live view is mirrored, so the frame is drawn
+   mirrored too; that keeps the boxes over the same spots you saw. */
+$("cam-snap").addEventListener("click", () => {
+  still.width = 320;
+  still.height = Math.round(320 * video.videoHeight / video.videoWidth) || 240;
+  sctx.save(); sctx.translate(still.width, 0); sctx.scale(-1, 1);
+  sctx.drawImage(video, 0, 0, still.width, still.height);
+  sctx.restore();
+  camEl.classList.add("frozen");
+  showButtons("frozen");
+  readBoxes();
+});
+$("cam-retake").addEventListener("click", () => {
+  camEl.classList.remove("frozen");
+  showButtons("live");
+});
+
+/* Upload: same reading, from a photo. It's cropped to the camera's
+   4:3 shape, centered, so the boxes land in the same places. */
+$("photo").addEventListener("change", () => {
+  const file = $("photo").files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    const target = 4 / 3, ratio = img.width / img.height;
+    let sw = img.width, sh = img.height, sx = 0, sy = 0;
+    if (ratio > target) { sw = img.height * target; sx = (img.width - sw) / 2; }
+    else { sh = img.width / target; sy = (img.height - sh) / 2; }
+    still.width = 320; still.height = 240;
+    sctx.drawImage(img, sx, sy, sw, sh, 0, 0, 320, 240);
+    camEl.classList.add("frozen");
+    showButtons(stream ? "frozen" : "off");
+    readBoxes();
+    URL.revokeObjectURL(img.src);
+    $("photo").value = "";
+  };
+  img.onerror = () => { camNote.textContent = "That file couldn’t be read as an image. Try a JPG or PNG."; };
+  img.src = URL.createObjectURL(file);
+});
+
+function readBoxes() {
+  scan.topColor = mainColor(sctx, still.width, still.height, TOP_BOX);
+  scan.bottomColor = mainColor(sctx, still.width, still.height, BOTTOM_BOX);
+  camNote.textContent = "If a box caught skin or background, click the right spot on the picture.";
+  drawReadout();
+}
+
+/* Click to resample: averages a small 5×5 patch so one stray pixel
+   doesn't throw it off. */
+still.addEventListener("click", e => {
+  const r = still.getBoundingClientRect();
+  const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  const x = Math.round(fx * still.width), y = Math.round(fy * still.height);
+  const d = sctx.getImageData(Math.max(0, x - 2), Math.max(0, y - 2), 5, 5).data;
+  let s = [0, 0, 0], n = 0;
+  for (let i = 0; i < d.length; i += 4) { s[0] += d[i]; s[1] += d[i + 1]; s[2] += d[i + 2]; n++; }
+  const hex = toHex(s.map(v => v / n));
+  if (fy < 0.55) scan.topColor = hex; else scan.bottomColor = hex;
+  drawReadout();
+});
+
+/* Shows the waiting colors as a mini day cell, so you see exactly what
+   will go into the grid. */
+function drawReadout() {
+  const el = $("readout");
+  el.innerHTML = "";
+  if (!scan.topColor && !scan.bottomColor) return;
+  const mini = document.createElement("div");
+  mini.className = "mini";
+  const a = document.createElement("span"), b = document.createElement("span");
+  a.style.background = scan.topColor || "transparent";
+  b.style.background = scan.bottomColor || "transparent";
+  mini.append(a, b);
+  const p = document.createElement("p");
+  p.textContent = `${scan.topColor || "no top yet"} over ${scan.bottomColor || "no bottoms yet"}`;
+  el.append(mini, p);
+}
+
+/* ---------- 6. SAVING A DAY ---------- */
+const dateInput = $("log-date");
+const logMsg = $("log-msg");
+
+/* Opens a date: shows what was saved for it, if anything. */
+function openDay(key) {
+  selectedKey = key;
+  dateInput.value = key;
+  scan = days[key]
+    ? { topColor: days[key].topColor, bottomColor: days[key].bottomColor }
+    : { topColor: null, bottomColor: null };
+  dayTags = [...(days[key]?.tags || [])];
+  dayMood = days[key]?.mood ?? null;
+  daySeen = days[key]?.seen ?? null;
+  logMsg.textContent = "";
+  $("weather").textContent = days[key]?.weather ? "Weather: " + weatherText(days[key].weather) : "";
+  drawReadout(); drawTags(); drawMoodSeen(); drawTracks(key); drawGrid();
+}
+dateInput.addEventListener("change", () => { if (dateInput.value) openDay(dateInput.value); });
+
+$("save-day").addEventListener("click", () => {
+  if (!dateInput.value) { logMsg.textContent = "Choose a date first."; return; }
+  if (!scan.topColor || !scan.bottomColor) { logMsg.textContent = "Scan an outfit or upload a photo first."; return; }
+  if (sampleMode) { logMsg.textContent = "Turn off sample data to save your real days."; return; }
+  const key = dateInput.value;
+  days[key] = {
+    topColor: scan.topColor, bottomColor: scan.bottomColor,
+    tags: [...dayTags], mood: dayMood, seen: daySeen,
+    weather: days[key]?.weather || null
+  };
+  logMsg.textContent = save() ? `Saved ${niceDate(fromKey(key))}.` : "Couldn’t save. This browser may be blocking storage.";
+  selectedKey = key;
+  drawGrid(); drawPatterns();
+  /* Look up that day's weather in the background, then save again. */
+  if (!days[key].weather) fillWeather([key]);
+});
+
+$("clear-day").addEventListener("click", () => {
+  if (sampleMode) { logMsg.textContent = "Turn off sample data to change your real days."; return; }
+  if (!dateInput.value || !days[dateInput.value]) { logMsg.textContent = "Nothing saved for this day."; return; }
+  delete days[dateInput.value];
+  save();
+  scan = { topColor: null, bottomColor: null };
+  dayTags = []; dayMood = null; daySeen = null;
+  $("weather").textContent = "";
+  logMsg.textContent = "Day cleared. It’s blank in the grid now.";
+  drawReadout(); drawTags(); drawMoodSeen(); drawGrid(); drawPatterns();
+});
+
+/* ---------- MOOD AND SEEN ----------
+   Two quick taps per day. Mood is 1 (low) to 5 (high). Seen means you
+   spent the day around people who'd notice what you wore; not seen
+   means mostly alone. Tap a chosen button again to unset it. */
+let dayMood = null, daySeen = null;
+
+function toggleButton(label, pressed, onClick, aria) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "tag"; b.textContent = label;
+  b.setAttribute("aria-pressed", pressed ? "true" : "false");
+  if (aria) b.setAttribute("aria-label", aria);
+  b.addEventListener("click", onClick);
+  return b;
+}
+function drawMoodSeen() {
+  const m = $("mood"), s = $("seen");
+  m.innerHTML = ""; s.innerHTML = "";
+  [1, 2, 3, 4, 5].forEach(n => m.appendChild(toggleButton(String(n), dayMood === n, () => {
+    dayMood = dayMood === n ? null : n; drawMoodSeen();
+  }, `Mood ${n} of 5`)));
+  [[true, "Seen"], [false, "Not seen"]].forEach(([v, label]) => s.appendChild(toggleButton(label, daySeen === v, () => {
+    daySeen = daySeen === v ? null : v; drawMoodSeen();
+  })));
+}
+
+/* ---------- SOUND ----------
+   Every day becomes two synth notes: the bottoms first, then the top.
+     - PITCH comes from lightness: dark clothes play low, light clothes
+       play high. Notes snap to a five-note (pentatonic) scale, so any
+       mix of colors sounds musical rather than random.
+     - TONE comes from colorfulness: grey and muted colors play a soft,
+       round triangle wave; vivid colors play a buzzier square wave
+       with a brighter filter, like an old computer.
+   "Play the grid" walks through every day in order, like a sequencer
+   reading a score. Blank days are silence, so the gaps in the record
+   become pauses in the music. The browser's built-in sound engine
+   (the Web Audio API) makes all of this; no sound files are used. */
+let actx = null, playing = false, playTimer = null;
+const STEP = 0.22; /* seconds per day during playback */
+
+function audio() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === "suspended") actx.resume();
+  return actx;
+}
+
+/* Turns a color into a note. 21 steps of the pentatonic scale cover
+   four octaves, from a low C (lightness 0) to a high C (lightness 100). */
+function noteFor(hex) {
+  const { light, color } = lightAndColor(hex);
+  const scale = [0, 2, 4, 7, 9];
+  const step = Math.round(light / 100 * 20);
+  const midi = 36 + Math.floor(step / 5) * 12 + scale[step % 5];
+  return { freq: 440 * Math.pow(2, (midi - 69) / 12), color };
+}
+
+/* Plays one note: an oscillator through a filter, with a quick
+   attack and a fade, so it blips rather than drones. */
+function tone(freq, color, when, dur) {
+  const ctx = audio();
+  const osc = ctx.createOscillator();
+  const filter = ctx.createBiquadFilter();
+  const amp = ctx.createGain();
+  osc.type = color > 35 ? "square" : "triangle";
+  osc.frequency.value = freq;
+  filter.type = "lowpass";
+  filter.frequency.value = 500 + color * 45;
+  const peak = osc.type === "square" ? 0.07 : 0.16; /* square waves sound louder */
+  amp.gain.setValueAtTime(0.0001, when);
+  amp.gain.exponentialRampToValueAtTime(peak, when + 0.012);
+  amp.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  osc.connect(filter); filter.connect(amp); amp.connect(ctx.destination);
+  osc.start(when); osc.stop(when + dur + 0.05);
+}
+
+function playDay(entry, when) {
+  const ctx = audio();
+  const t = when ?? ctx.currentTime + 0.01;
+  const b = noteFor(entry.bottomColor), a = noteFor(entry.topColor);
+  tone(b.freq, b.color, t, 0.28);
+  tone(a.freq, a.color, t + 0.08, 0.3);
+}
+
+/* Playback: moves a highlight across the grid one day at a time. */
+function stopPlayback() {
+  playing = false;
+  clearTimeout(playTimer);
+  gridEl.querySelectorAll(".day.playing").forEach(c => c.classList.remove("playing"));
+  $("play").textContent = "Play the grid";
+}
+$("play").addEventListener("click", () => {
+  if (playing) { stopPlayback(); return; }
+  audio();
+  const cells = [...gridEl.querySelectorAll(".day")];
+  /* Start at the first scanned day and stop after the last one. */
+  const firstI = cells.findIndex(c => days[c.dataset.key]);
+  let lastI = -1;
+  cells.forEach((c, i) => { if (days[c.dataset.key]) lastI = i; });
+  if (firstI === -1) { infoEl.textContent = "Scan a day first; there’s nothing to play yet."; return; }
+  playing = true;
+  $("play").textContent = "Stop";
+  let i = firstI;
+  const tick = () => {
+    if (!playing) return;
+    cells.forEach(c => c.classList.remove("playing"));
+    if (i > lastI) { stopPlayback(); showSummary(); return; }
+    const c = cells[i];
+    c.classList.add("playing");
+    infoEl.textContent = c.getAttribute("aria-label");
+    const entry = days[c.dataset.key];
+    if (entry) playDay(entry);
+    i++;
+    playTimer = setTimeout(tick, STEP * 1000);
+  };
+  tick();
+});
+
+/* ---------- SAMPLE DATA ----------
+   A made-up 12 weeks of a winter wardrobe, for trying out the sound and
+   patterns before you have real data. It lives only in memory: it's
+   never saved, and turning it off brings your real days back untouched.
+   It's built with a few loose habits (vivid colors on days around
+   people, darker colors on cold or low-mood days) so the patterns
+   section has something to find. */
+let sampleMode = false, realDays = null;
+
+function makeSample() {
+  let seed = 11;
+  const rand = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+  const pick = arr => arr[Math.floor(rand() * arr.length)];
+  const darkTops = ["#1f1f20", "#2a2f3a", "#3b3a36", "#24304a", "#4a3a2c"];
+  const midTops = ["#8a8a88", "#6f7461", "#5b6136", "#7d6a55"];
+  const brightTops = ["#9c2f2a", "#c4572e", "#2f6db0", "#d9b13b", "#3d8a5b"];
+  const lightTops = ["#efece4", "#ddd2bb", "#cfd6dc"];
+  const bottoms = ["#3f5a7d", "#262628", "#b9a47c", "#6f6f70", "#6b4a30", "#2e3b2a"];
+  const tags = ["class", "studio", "shop", "critique", "work", "going out", "home"];
+  const out = {};
+  const today = new Date();
+  for (let i = 83; i >= 0; i--) {
+    const d = addDays(today, -i);
+    if (rand() < 0.14) continue; /* some days missed */
+    const high = Math.round(58 - (83 - i) * 0.3 + (rand() - 0.5) * 16); /* cooling toward December */
+    const skyRoll = rand();
+    const sky = high < 34 && skyRoll < 0.3 ? "snow" : skyRoll < 0.3 ? "rain" : skyRoll < 0.65 ? "cloudy" : "clear";
+    const seen = rand() < 0.6;
+    const mood = Math.max(1, Math.min(5, Math.round(3 + (rand() - 0.5) * 3 + (sky === "clear" ? 0.8 : 0) - (sky === "rain" ? 0.8 : 0))));
+    const dayTags = seen ? [pick(["class", "studio", "critique", "going out", "work"])] : [pick(["home", "shop", "studio"])];
+    if (rand() < 0.35) dayTags.push(pick(tags));
+    let top;
+    if (seen && mood >= 4 && rand() < 0.7) top = pick(brightTops);
+    else if (high < 40 || mood <= 2) top = rand() < 0.7 ? pick(darkTops) : pick(midTops);
+    else top = rand() < 0.5 ? pick(midTops) : pick(lightTops);
+    out[toKey(d)] = {
+      topColor: top, bottomColor: pick(bottoms),
+      tags: [...new Set(dayTags)], mood, seen,
+      weather: { high, low: high - 10, rain: sky === "rain" ? 0.3 : 0, sky }
+    };
+  }
+  return out;
+}
+
+$("sample").addEventListener("change", e => {
+  stopPlayback();
+  sampleMode = e.target.checked;
+  if (sampleMode) { realDays = days; days = makeSample(); }
+  else { days = realDays || {}; realDays = null; }
+  $("sample-flag").hidden = !sampleMode;
+  openDay(toKey(new Date()));
+  drawPatterns();
+});
+
+/* ---------- 7. SITUATION TAGS ----------
+   Your "schedule" for the day, in a few taps: class, studio, critique,
+   going out, and so on. Type into the last box and press Enter to make
+   your own tag; it stays in the list for future days. */
+let dayTags = [];
+
+function drawTags() {
+  const el = $("tags");
+  el.innerHTML = "";
+  tagList.forEach(t => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "tag"; b.textContent = t;
+    b.setAttribute("aria-pressed", dayTags.includes(t) ? "true" : "false");
+    b.addEventListener("click", () => {
+      dayTags = dayTags.includes(t) ? dayTags.filter(x => x !== t) : [...dayTags, t];
+      drawTags();
+    });
+    el.appendChild(b);
+  });
+  const input = document.createElement("input");
+  input.className = "newtag"; input.type = "text"; input.placeholder = "Add a tag";
+  input.setAttribute("aria-label", "Add your own tag, then press Enter");
+  input.addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    const t = input.value.trim().toLowerCase();
+    if (!t) return;
+    if (!tagList.includes(t)) { tagList.push(t); save(); }
+    if (!dayTags.includes(t)) dayTags.push(t);
+    drawTags();
+    $("tags").querySelector(".newtag").focus();
+  });
+  el.appendChild(input);
+}
+
+/* ---------- 8. WEATHER ----------
+   After you save a day, the page asks Open-Meteo (a free weather
+   service, no account needed) what the weather was in Pittsburgh that
+   day: the high and low temperature, how much rain or snow fell, and
+   the general sky. To use another city, change the two numbers below
+   (latitude and longitude). Recent days come from the forecast service;
+   older ones from its historical archive. */
+const PLACE = { name: "Pittsburgh", lat: 40.4406, lon: -79.9959 };
+
+/* Weather services describe the sky with code numbers; this turns
+   them into five plain words. */
+function skyFromCode(c) {
+  if (c <= 1) return "clear";
+  if (c <= 48) return "cloudy";
+  if ((c >= 71 && c <= 77) || c === 85 || c === 86) return "snow";
+  if (c >= 95) return "storm";
+  return "rain";
+}
+function weatherText(w) {
+  if (!w) return "";
+  return `${w.high}°F high, ${w.sky}`;
+}
+
+/* Fetches weather for a list of dates in as few requests as possible,
+   then saves it into each day. If the internet or the service isn't
+   reachable, days just stay without weather and it tries again next
+   time the page opens. */
+async function fillWeather(keys) {
+  if (!keys.length || sampleMode) return;
+  const sorted = [...keys].sort();
+  const ageDays = (new Date() - fromKey(sorted[0])) / 864e5;
+  const host = ageDays > 80 ? "https://archive-api.open-meteo.com/v1/archive" : "https://api.open-meteo.com/v1/forecast";
+  const url = `${host}?latitude=${PLACE.lat}&longitude=${PLACE.lon}` +
+    `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code` +
+    `&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=America%2FNew_York` +
+    `&start_date=${sorted[0]}&end_date=${sorted[sorted.length - 1]}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    const d = data.daily;
+    d.time.forEach((date, i) => {
+      if (!days[date] || d.temperature_2m_max[i] == null) return;
+      days[date].weather = {
+        high: Math.round(d.temperature_2m_max[i]),
+        low: Math.round(d.temperature_2m_min[i]),
+        rain: d.precipitation_sum[i],
+        sky: skyFromCode(d.weather_code[i])
+      };
+    });
+    save();
+    if (dateInput.value && days[dateInput.value]?.weather) $("weather").textContent = "Weather: " + weatherText(days[dateInput.value].weather);
+    drawGrid(); drawPatterns();
+  } catch (e) {
+    $("weather").textContent = "Couldn’t reach the weather service. It’ll try again next time the page opens.";
+  }
+}
+
+/* ---------- 9. PATTERNS ----------
+   For each group of days (cold days, rainy days, studio days, Fridays...)
+   the page works out two numbers for the clothing colors:
+     - LIGHTNESS: 0 is black, 100 is white.
+     - COLORFULNESS (saturation): 0 is grey, 100 is a fully vivid color.
+   It averages them across the group and compares that to the average
+   of all your scanned days, then writes one sentence about the
+   difference. Small differences (under 5 points) count as "about the
+   same", since a camera's reading isn't that precise. */
+const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function lightAndColor(hex) {
+  const [r, g, b] = hexToRgb(hex).map(v => v / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const s = max === min ? 0 : (max - min) / (1 - Math.abs(2 * l - 1));
+  return { light: l * 100, color: s * 100 };
+}
+/* Average of a list of hex colors (mixing them like paint on a screen). */
+function averageHex(list) {
+  const sum = [0, 0, 0];
+  list.forEach(h => hexToRgb(h).forEach((v, i) => sum[i] += v));
+  return toHex(sum.map(v => v / list.length));
+}
+const mean = arr => arr.reduce((x, y) => x + y, 0) / arr.length;
+
+/* Tops and bottoms are compared separately, because most people's
+   bottoms barely change (jeans, jeans, jeans), which would hide what
+   the tops are doing. For each half, the bigger of the two differences
+   (lightness or colorfulness) is reported if it's at least 5 points. */
+function compare(groupKeys, allKeys) {
+  const bits = [];
+  [["topColor", "tops"], ["bottomColor", "bottoms"]].forEach(([field, label]) => {
+    const g = groupKeys.map(k => lightAndColor(days[k][field]));
+    const all = allKeys.map(k => lightAndColor(days[k][field]));
+    const dl = mean(g.map(s => s.light)) - mean(all.map(s => s.light));
+    const dc = mean(g.map(s => s.color)) - mean(all.map(s => s.color));
+    const useLight = Math.abs(dl) >= Math.abs(dc);
+    const d = useLight ? dl : dc;
+    if (Math.abs(d) < 5) return;
+    const word = useLight ? (d > 0 ? "lighter" : "darker") : (d > 0 ? "more colorful" : "more muted");
+    bits.push(`${label} <strong>${word}</strong> by ${Math.round(Math.abs(d))}`);
+  });
+  return bits.length ? `${bits.join(", ")} than usual.` : "About the same as usual.";
+}
+
+function drawPatterns() {
+  const list = $("pattern-list");
+  list.innerHTML = "";
+  const all = Object.keys(days).sort();
+  if (all.length < 3) {
+    list.innerHTML = '<p class="note">Scan a few more days and patterns will show up here.</p>';
+    return;
+  }
+  const withWeather = all.filter(k => days[k].weather);
+  const groups = [];
+
+  /* Temperature: split at the middle temperature of your scanned days. */
+  if (withWeather.length >= 4) {
+    const highs = withWeather.map(k => days[k].weather.high).sort((a, b) => a - b);
+    const mid = highs[Math.floor(highs.length / 2)];
+    groups.push({ title: "Temperature", rows: [
+      { name: `Colder`, sub: `under ${mid}°F`, keys: withWeather.filter(k => days[k].weather.high < mid) },
+      { name: `Warmer`, sub: `${mid}°F and up`, keys: withWeather.filter(k => days[k].weather.high >= mid) }
+    ]});
+  }
+  /* Sky: clear, cloudy, rain, snow, storm. */
+  groups.push({ title: "Sky", rows: ["clear", "cloudy", "rain", "snow", "storm"].map(s => (
+    { name: s[0].toUpperCase() + s.slice(1), keys: withWeather.filter(k => days[k].weather.sky === s) })) });
+  /* Situations: one row per tag. */
+  groups.push({ title: "What the day held", rows: tagList.map(t => (
+    { name: t[0].toUpperCase() + t.slice(1), keys: all.filter(k => (days[k].tags || []).includes(t)) })) });
+  /* Mood: low (1–2), middle (3), high (4–5). */
+  groups.push({ title: "Mood", rows: [
+    { name: "Low", sub: "1–2", keys: all.filter(k => days[k].mood != null && days[k].mood <= 2) },
+    { name: "Middle", sub: "3", keys: all.filter(k => days[k].mood === 3) },
+    { name: "High", sub: "4–5", keys: all.filter(k => days[k].mood >= 4) }
+  ]});
+  /* Being seen. */
+  groups.push({ title: "Being seen", rows: [
+    { name: "Seen", keys: all.filter(k => days[k].seen === true) },
+    { name: "Not seen", keys: all.filter(k => days[k].seen === false) }
+  ]});
+  /* Listening: how much music, and which artists. Only scanned days
+     that also have songs on record count here. */
+  if (!sampleMode) {
+    const withMusic = all.filter(k => (music[k] || []).length);
+    if (withMusic.length >= 4) {
+      const plays = withMusic.map(k => music[k].length).sort((a, b) => a - b);
+      const mid = plays[Math.floor(plays.length / 2)];
+      const artistDays = {};
+      withMusic.forEach(k => new Set(music[k].flatMap(t => t.artist.split(", "))).forEach(a => {
+        (artistDays[a] = artistDays[a] || []).push(k);
+      }));
+      const topArtists = Object.entries(artistDays).filter(([, ks]) => ks.length >= 2)
+        .sort((a, b) => b[1].length - a[1].length).slice(0, 8);
+      groups.push({ title: "Listening", rows: [
+        { name: "Less music", sub: `under ${mid} plays`, keys: withMusic.filter(k => music[k].length < mid) },
+        { name: "More music", sub: `${mid}+ plays`, keys: withMusic.filter(k => music[k].length >= mid) },
+        ...topArtists.map(([a, ks]) => ({ name: a, keys: ks }))
+      ]});
+    }
+  }
+  /* Day of the week. */
+  const names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  groups.push({ title: "Day of the week", rows: names.map((n, i) => (
+    { name: n, keys: all.filter(k => (fromKey(k).getDay() + 6) % 7 === i) })) });
+
+  groups.forEach(group => {
+    const rows = group.rows.filter(r => r.keys.length >= 2);
+    if (!rows.length) return;
+    const sec = document.createElement("div");
+    sec.className = "pgroup";
+    const h = document.createElement("h3"); h.textContent = group.title;
+    sec.appendChild(h);
+    rows.forEach(r => {
+      const row = document.createElement("div"); row.className = "prow";
+      const name = document.createElement("div"); name.className = "name";
+      name.textContent = r.name;
+      const small = document.createElement("small");
+      small.textContent = (r.sub ? r.sub + ", " : "") + `${r.keys.length} days`;
+      name.appendChild(small);
+      /* A strip of every day in the group, as tiny cells. */
+      const strip = document.createElement("div"); strip.className = "strip";
+      r.keys.forEach(k => strip.appendChild(miniCell(days[k].topColor, days[k].bottomColor)));
+      /* The group's average top and bottoms colors. */
+      const avg = miniCell(averageHex(r.keys.map(k => days[k].topColor)), averageHex(r.keys.map(k => days[k].bottomColor)));
+      avg.classList.add("avg");
+      avg.setAttribute("aria-label", "Average colors for this group");
+      const says = document.createElement("div"); says.className = "says";
+      says.innerHTML = compare(r.keys, all); /* only built from fixed words and numbers */
+      row.append(name, strip, avg, says);
+      sec.appendChild(row);
+    });
+    list.appendChild(sec);
+  });
+  if (!withWeather.length) {
+    const p = document.createElement("p"); p.className = "note";
+    p.textContent = "Weather rows appear once the weather service has filled in a few days.";
+    list.appendChild(p);
+  }
+}
+function miniCell(top, bottom) {
+  const m = document.createElement("div"); m.className = "mini";
+  const a = document.createElement("span"), b = document.createElement("span");
+  a.style.background = top; b.style.background = bottom;
+  m.append(a, b);
+  return m;
+}
+
+/* ---------- 10. SPOTIFY LISTENING ----------
+   How it works:
+     a. You make a free "developer app" on Spotify's website and paste
+        its Client ID here. (The Client ID isn't a password; it just
+        tells Spotify which app is asking.)
+     b. "Connect Spotify" sends you to Spotify's own login page. You
+        approve one permission: reading your recently played songs.
+        Spotify sends you back here with a one-time code, which the page
+        trades for an access pass ("token"). This is a standard, safe
+        method called PKCE; your Spotify password never touches this page.
+     c. Each time the page opens (and when you press "Sync listening"),
+        it asks Spotify for your last 50 played songs and files each one
+        under the day you played it. Spotify only ever shares the last
+        50, so older listening can't be fetched later: open the page at
+        least once a day to keep the record complete.
+   Songs are stored in this browser only, in their own list, so they're
+   kept even for days you didn't scan an outfit. This only works when the
+   page is on a real web address (like GitHub Pages), because Spotify has
+   to send you back to it after login. */
+const SP_KEY = "outfit-grid-spotify";   /* Client ID and access pass */
+const MUSIC_KEY = "outfit-grid-music";  /* songs, filed by date */
+let sp = {};
+let music = {};
+try { sp = JSON.parse(localStorage.getItem(SP_KEY) || "{}"); } catch (e) { sp = {}; }
+try { music = JSON.parse(localStorage.getItem(MUSIC_KEY) || "{}"); } catch (e) { music = {}; }
+const saveSp = () => { try { localStorage.setItem(SP_KEY, JSON.stringify(sp)); } catch (e) {} };
+const saveMusic = () => { try { localStorage.setItem(MUSIC_KEY, JSON.stringify(music)); } catch (e) {} };
+const redirectUri = () => location.origin + location.pathname;
+const spNote = $("sp-note");
+
+/* The artists for one day, most played first. A song with two artists
+   counts for both. Each artist keeps the album cover of one of their
+   songs from that day as a small picture. */
+function artistsFor(key) {
+  const counts = {};
+  (music[key] || []).forEach(t => {
+    t.artist.split(", ").forEach(a => {
+      counts[a] = counts[a] || { artist: a, image: t.image, plays: 0 };
+      counts[a].plays++;
+    });
+  });
+  return Object.values(counts).sort((a, b) => b.plays - a.plays);
+}
+
+function drawTracks(key) {
+  const list = $("tracks");
+  list.innerHTML = "";
+  if (sampleMode) return;
+  const artists = artistsFor(key);
+  if (!artists.length) {
+    if (sp.refresh) list.innerHTML = '<li class="note">No listening on record for this day.</li>';
+    return;
+  }
+  artists.slice(0, 8).forEach(s => {
+    const li = document.createElement("li");
+    if (s.image && s.image.startsWith("https://")) {
+      const img = document.createElement("img"); img.src = s.image; img.alt = "";
+      li.appendChild(img);
+    }
+    const text = document.createElement("span");
+    text.textContent = s.artist;
+    li.appendChild(text);
+    const c = document.createElement("span"); c.className = "count";
+    c.textContent = `${s.plays} ${s.plays === 1 ? "play" : "plays"}`;
+    li.appendChild(c);
+    list.appendChild(li);
+  });
+  if (artists.length > 8) {
+    const more = document.createElement("li"); more.className = "note";
+    more.textContent = `and ${artists.length - 8} more`;
+    list.appendChild(more);
+  }
+}
+
+function drawSpotify() {
+  const connected = !!sp.refresh;
+  $("sp-setup").hidden = connected;
+  $("sp-connect").hidden = connected;
+  $("sp-sync").hidden = !connected;
+  $("sp-disconnect").hidden = !connected;
+  if (sp.clientId) $("sp-client").value = sp.clientId;
+  if (!connected && !spNote.textContent) {
+    spNote.textContent = location.protocol === "https:"
+      ? "Connect to file what you listen to under each day."
+      : "Spotify needs the page on a real web address (like GitHub Pages) to connect.";
+  }
+}
+
+/* Small helpers for the secure login (PKCE): a random secret, and a
+   scrambled version of it ("hash") that gets sent to Spotify first. */
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function randomString(n) {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(n)), x => chars[x % chars.length]).join("");
+}
+
+$("sp-connect").addEventListener("click", async () => {
+  const id = $("sp-client").value.trim();
+  if (!id) { $("sp-setup").hidden = false; spNote.textContent = "Paste your Spotify Client ID first."; $("sp-client").focus(); return; }
+  if (!crypto.subtle) { spNote.textContent = "Spotify needs the page on a secure web address (https), like GitHub Pages."; return; }
+  sp.clientId = id; saveSp();
+  const verifier = randomString(64);
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  try { sessionStorage.setItem("sp-verifier", verifier); } catch (e) {}
+  const params = new URLSearchParams({
+    response_type: "code", client_id: id, scope: "user-read-recently-played",
+    code_challenge_method: "S256", code_challenge: challenge, redirect_uri: redirectUri()
+  });
+  location.href = "https://accounts.spotify.com/authorize?" + params;
+});
+
+/* Trades the one-time code (or the saved refresh pass) for a fresh
+   access pass. Access passes expire after an hour; the refresh pass
+   gets a new one without logging in again. */
+async function tokenRequest(body) {
+  const res = await fetch("https://accounts.spotify.com/api/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: sp.clientId, ...body })
+  });
+  if (!res.ok) throw new Error("token " + res.status);
+  const t = await res.json();
+  sp.access = t.access_token;
+  sp.expires = Date.now() + (t.expires_in - 60) * 1000;
+  if (t.refresh_token) sp.refresh = t.refresh_token;
+  saveSp();
+}
+async function accessToken() {
+  if (sp.access && Date.now() < sp.expires) return sp.access;
+  await tokenRequest({ grant_type: "refresh_token", refresh_token: sp.refresh });
+  return sp.access;
+}
+
+/* Runs when Spotify sends you back here after login. */
+async function finishLogin() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("code") && !q.has("error")) return false;
+  history.replaceState(null, "", redirectUri()); /* tidy the address bar */
+  if (q.has("error")) { spNote.textContent = "Spotify connection was cancelled."; return true; }
+  let verifier = null;
+  try { verifier = sessionStorage.getItem("sp-verifier"); sessionStorage.removeItem("sp-verifier"); } catch (e) {}
+  try {
+    await tokenRequest({ grant_type: "authorization_code", code: q.get("code"), redirect_uri: redirectUri(), code_verifier: verifier || "" });
+    spNote.textContent = "Spotify connected.";
+  } catch (e) {
+    spNote.textContent = "Spotify didn’t accept the connection. Check that the Redirect URI in your Spotify app exactly matches this page’s address, then try again.";
+  }
+  return true;
+}
+
+/* Fetches the last 50 songs and files each under its local date.
+   "played_at" is the exact moment, so the same play is never filed twice. */
+async function syncSpotify() {
+  if (!sp.refresh || sampleMode) return;
+  spNote.textContent = "Syncing listening…";
+  try {
+    const token = await accessToken();
+    const res = await fetch("https://api.spotify.com/v1/me/player/recently-played?limit=50", {
+      headers: { Authorization: "Bearer " + token }
+    });
+    if (res.status === 401) { sp.access = null; saveSp(); throw new Error("expired"); }
+    if (!res.ok) throw new Error("recent " + res.status);
+    const data = await res.json();
+    let added = 0;
+    (data.items || []).forEach(item => {
+      const t = item.track;
+      if (!t) return;
+      const key = toKey(new Date(item.played_at));
+      music[key] = music[key] || [];
+      if (music[key].some(x => x.at === item.played_at)) return;
+      const imgs = (t.album && t.album.images) || [];
+      music[key].push({
+        id: t.id, name: t.name,
+        artist: (t.artists || []).map(a => a.name).join(", "),
+        image: (imgs[imgs.length - 1] || imgs[0] || {}).url || "",
+        at: item.played_at
+      });
+      added++;
+    });
+    saveMusic();
+    spNote.textContent = added ? `Added ${added} new ${added === 1 ? "play" : "plays"}.` : "Up to date.";
+    drawTracks(dateInput.value); drawGrid(); drawPatterns();
+  } catch (e) {
+    spNote.textContent = "Couldn’t reach Spotify. Try “Sync listening” again, or disconnect and reconnect.";
+  }
+}
+$("sp-sync").addEventListener("click", syncSpotify);
+$("sp-disconnect").addEventListener("click", () => {
+  sp = { clientId: sp.clientId }; saveSp();
+  spNote.textContent = "Disconnected. Your saved songs stay on this computer.";
+  drawSpotify(); drawTracks(dateInput.value);
+});
+
+/* ---------- 11. START UP ----------
+   Load saved days, open today, draw everything, and fill in weather
+   for any saved days that don't have it yet. */
+load();
+openDay(toKey(new Date()));
+drawPatterns();
+fillWeather(Object.keys(days).filter(k => !days[k].weather));
+drawSpotify();
+/* If Spotify just sent you back here, finish connecting; then sync. */
+finishLogin().then(() => { drawSpotify(); syncSpotify(); });
+</script>
+</body>
+</html>
