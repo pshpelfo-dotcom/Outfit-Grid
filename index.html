@@ -99,11 +99,15 @@
   .grid {
     display: grid;
     grid-template-columns: 2.6rem repeat(7, minmax(0, 1fr));
-    gap: 4px; width: min(100%, 320px);
+    gap: var(--g, 4px); width: min(100%, 320px);
   }
   .grid.seamless { gap: 0; }
+  /* The view switcher above the grid: Week, Month, 3 months, Year, All. */
+  .views { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; margin-bottom: 1.25rem; }
   .weekday { font-size: 0.75rem; color: var(--soft); text-align: center; padding-bottom: 0.3rem; }
-  .month { font-size: 0.75rem; color: var(--soft); align-self: start; padding-right: 0.5rem; text-align: right; }
+  .month { font-size: 0.75rem; line-height: 1; height: 0; overflow: visible; color: var(--soft); align-self: start; padding-right: 0.5rem; text-align: right; }
+  /* Year-sized cells are too narrow for weekday letters, so they're hidden. */
+  .grid.compact .weekday { visibility: hidden; height: 0; padding: 0; }
   /* Each day is a button so it can be clicked or reached with the keyboard. */
   .day {
     aspect-ratio: 1 / 2; padding: 0; border: 0; background: transparent;
@@ -249,6 +253,7 @@
     <!-- ===== THE GRID ===== -->
     <section class="stage" aria-label="Outfit color grid">
       <div class="sample-flag" id="sample-flag" hidden>Showing made-up sample data. Your real days are safe and come back when you turn it off.</div>
+      <div class="views" id="views" role="group" aria-label="How much of the calendar to show"></div>
       <div class="grid" id="grid"></div>
       <div class="caption">
         <output id="info" aria-live="polite"></output>
@@ -443,18 +448,27 @@ function drawGrid() {
     gridEl.appendChild(h);
   });
 
-  /* Work out which weeks to show: from your first scanned week, but
-     always at least the last 12 weeks, so the grid reads as a field
-     waiting to be filled rather than a single row. */
-  const MIN_WEEKS = 12;
+  /* Work out which weeks to show, from the view you picked above the
+     grid. Every view ends with the current week. "All" starts at the
+     week of your first scanned day. */
   const today = new Date();
   const keys = Object.keys(days).sort();
   const first = keys.length ? fromKey(keys[0]) : today;
   const lastLogged = keys.length ? fromKey(keys[keys.length - 1]) : today;
   const last = lastLogged > today ? lastLogged : today;
   const lastWeek = mondayOf(last);
-  const earliest = addDays(lastWeek, -7 * (MIN_WEEKS - 1));
-  const firstWeek = mondayOf(first) < earliest ? mondayOf(first) : earliest;
+  const view = VIEWS.find(v => v.id === viewId) || VIEWS[2];
+  const weekCount = view.weeks || Math.max(1, Math.round((lastWeek - mondayOf(first)) / (7 * 864e5)) + 1);
+  const firstWeek = addDays(lastWeek, -7 * (weekCount - 1));
+  /* Size the cells to fit: one week gets big cells, a year gets small
+     ones packed tight, so every view stays a comfortable height. */
+  const gap = weekCount <= 1 ? 6 : weekCount <= 5 ? 5 : weekCount <= 14 ? 4 : weekCount <= 27 ? 3 : 2;
+  const targetHeight = weekCount <= 14 ? 760 : 1000;            /* px, roughly */
+  const cell = Math.max(6, (targetHeight / weekCount - gap) / 2);  /* cell width; height is double */
+  const width = Math.min(440, Math.round(42 + 7 * (cell + gap)));  /* 42px is the month-label column */
+  gridEl.style.width = `min(100%, ${width}px)`;
+  gridEl.style.setProperty("--g", gap + "px");
+  gridEl.classList.toggle("compact", cell < 14);
   let weekStart = firstWeek;
   let total = 0, logged = 0;
 
@@ -518,6 +532,38 @@ function showSummary() {
   const t = Number(gridEl.dataset.total || 0), l = Number(gridEl.dataset.logged || 0);
   infoEl.textContent = l ? `${l} of ${t} days scanned` : "Scan an outfit to start the grid";
 }
+
+/* ---------- THE VIEW SWITCHER ----------
+   Choose how much of the calendar to see. Your choice is remembered in
+   this browser. "Play the grid" plays only the days in view, so a week
+   is a short phrase and a year is a whole piece. */
+const VIEWS = [
+  { id: "week", label: "Week", weeks: 1 },
+  { id: "month", label: "Month", weeks: 5 },
+  { id: "quarter", label: "3 months", weeks: 13 },
+  { id: "year", label: "Year", weeks: 52 },
+  { id: "all", label: "All", weeks: 0 }  /* 0 = from your first scanned day */
+];
+let viewId = "quarter";
+try { viewId = localStorage.getItem("outfit-grid-view") || "quarter"; } catch (e) {}
+
+function drawViews() {
+  const el = document.getElementById("views");
+  el.innerHTML = "";
+  VIEWS.forEach(v => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "tag"; b.textContent = v.label;
+    b.setAttribute("aria-pressed", v.id === viewId ? "true" : "false");
+    b.addEventListener("click", () => {
+      if (typeof stopPlayback === "function" && playing) stopPlayback();
+      viewId = v.id;
+      try { localStorage.setItem("outfit-grid-view", viewId); } catch (e) {}
+      drawViews(); drawGrid();
+    });
+    el.appendChild(b);
+  });
+}
+drawViews();
 
 /* The "Remove gaps" switch: the grid reads as one continuous field,
    each week a stripe of tops over a stripe of bottoms, like woven fabric. */
