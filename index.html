@@ -152,6 +152,16 @@
   .cam canvas { display: none; cursor: crosshair; }
   .cam.frozen video { display: none; }
   .cam.frozen canvas { display: block; }
+  /* Photobooth countdown number and the white flash. */
+  .countdown {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    font-size: 7rem; font-weight: 600; font-stretch: 75%; color: #fff;
+    text-shadow: 0 0 18px rgba(0,0,0,0.55); pointer-events: none; z-index: 2;
+  }
+  .flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 3; }
+  .flash.go { animation: flash 0.45s ease-out; }
+  @keyframes flash { from { opacity: 0.95; } to { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .flash.go { animation-duration: 0.2s; } }
   .cam .idle {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     font-size: 0.85rem; color: var(--soft); text-align: center; padding: 1rem;
@@ -251,6 +261,8 @@
         <video id="video" playsinline muted></video>
         <canvas id="still" aria-label="Captured frame. Click your top or bottoms to resample that color."></canvas>
         <div class="idle">Turn on the camera, or upload a mirror selfie.</div>
+        <div class="countdown" id="countdown" aria-live="assertive" hidden></div>
+        <div class="flash" id="flash" aria-hidden="true"></div>
         <div class="box top"><span>top</span></div>
         <div class="box bottom"><span>bottoms</span></div>
       </div>
@@ -258,6 +270,7 @@
       <div class="row-actions">
         <button class="act" id="cam-start">Turn on camera</button>
         <button class="act solid" id="cam-snap" hidden>Scan</button>
+        <label class="toggle" id="cam-timer-label" style="font-size:0.85rem;color:var(--soft)" hidden><input type="checkbox" id="cam-timer" checked> 3-second timer</label>
         <button class="act quiet" id="cam-retake" hidden>Scan again</button>
         <button class="act quiet" id="cam-stop" hidden>Camera off</button>
       </div>
@@ -549,6 +562,7 @@ function showButtons(state) {
   /* state is "off", "live" (camera running) or "frozen" (frame captured) */
   $("cam-start").hidden = state !== "off";
   $("cam-snap").hidden = state !== "live";
+  $("cam-timer-label").hidden = state !== "live";
   $("cam-retake").hidden = state !== "frozen" || !stream;
   $("cam-stop").hidden = state === "off" || !stream;
 }
@@ -573,9 +587,78 @@ $("cam-stop").addEventListener("click", () => {
   showButtons("off");
 });
 
+/* PHOTOBOOTH COUNTDOWN
+   Pressing Scan starts a countdown (3 seconds, unless "Timer" is off)
+   so you can step back from the laptop. A big number shows over the
+   camera with a short beep each second; then the screen flashes white
+   with a shutter click and the frame is taken. Pressing Scan again
+   during the countdown cancels it. The beeps and click are made by the
+   browser's sound engine, the same one that plays the grid. */
+const COUNTDOWN = 3;
+let countdownTimer = null;
+
+function beep(freq, dur, type = "sine", vol = 0.12) {
+  try {
+    const ctx = audio();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.value = freq;
+    const t = ctx.currentTime;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t); o.stop(t + dur + 0.05);
+  } catch (e) { /* no sound available; the countdown still works */ }
+}
+/* The shutter: a quick burst of noise, like a camera click. */
+function shutter() {
+  try {
+    const ctx = audio();
+    const len = Math.floor(ctx.sampleRate * 0.08);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = buf; g.gain.value = 0.35;
+    src.connect(g); g.connect(ctx.destination); src.start();
+  } catch (e) {}
+}
+
+function cancelCountdown() {
+  clearTimeout(countdownTimer); countdownTimer = null;
+  $("countdown").hidden = true;
+  $("cam-snap").textContent = "Scan";
+}
+
+$("cam-snap").addEventListener("click", () => {
+  if (countdownTimer) { cancelCountdown(); return; }
+  if (!$("cam-timer").checked) { takePhoto(); return; }
+  audio(); /* wake the sound engine during the click, as browsers require */
+  let n = COUNTDOWN;
+  $("cam-snap").textContent = "Cancel";
+  const tick = () => {
+    if (n === 0) {
+      cancelCountdown();
+      shutter();
+      const f = $("flash");
+      f.classList.remove("go"); void f.offsetWidth; f.classList.add("go");
+      takePhoto();
+      return;
+    }
+    $("countdown").hidden = false;
+    $("countdown").textContent = n;
+    beep(n === 1 ? 1320 : 880, 0.12);
+    n--;
+    countdownTimer = setTimeout(tick, 1000);
+  };
+  tick();
+});
+$("cam-stop").addEventListener("click", cancelCountdown);
+
 /* Freeze a frame. The live view is mirrored, so the frame is drawn
    mirrored too; that keeps the boxes over the same spots you saw. */
-$("cam-snap").addEventListener("click", () => {
+function takePhoto() {
+  if (!stream) return;
   still.width = 320;
   still.height = Math.round(320 * video.videoHeight / video.videoWidth) || 240;
   sctx.save(); sctx.translate(still.width, 0); sctx.scale(-1, 1);
@@ -584,7 +667,7 @@ $("cam-snap").addEventListener("click", () => {
   camEl.classList.add("frozen");
   showButtons("frozen");
   readBoxes();
-});
+}
 $("cam-retake").addEventListener("click", () => {
   camEl.classList.remove("frozen");
   showButtons("live");
