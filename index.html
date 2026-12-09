@@ -277,12 +277,31 @@
       <label class="field" id="tags-label">What the day held</label>
       <div class="tags" id="tags" aria-labelledby="tags-label"></div>
       <div class="weather" id="weather" aria-live="polite"></div>
+      <p class="note" style="margin-top:0.4rem">Weather location: <span id="place-name"></span>
+        <button type="button" id="place-change" style="font:inherit;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer">Change</button></p>
+      <div id="place-form" hidden>
+        <div style="display:flex;gap:0.5rem;margin-top:0.5rem">
+          <input type="text" id="place-input" placeholder="Chicago" aria-label="City name" style="font:inherit;font-size:0.85rem;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:0.4rem 0.6rem;flex:1;min-width:0">
+          <button class="act" type="button" id="place-search" style="padding:0.35rem 0.8rem;font-size:0.85rem">Search</button>
+        </div>
+        <p class="note" id="place-msg" role="status"></p>
+        <div class="tags" id="place-results"></div>
+      </div>
 
       <div class="music">
         <label class="field" style="margin-top:0" id="music-label">Listening</label>
         <div id="sp-setup" hidden>
           <label class="field" for="sp-client" style="margin-top:0.3rem">Spotify Client ID</label>
           <input type="text" id="sp-client" autocomplete="off" spellcheck="false" placeholder="Paste from your Spotify developer app">
+          <details class="note" style="margin-top:0.5rem">
+            <summary style="cursor:pointer">How to get a Client ID</summary>
+            <ol style="padding-left:1.2rem;margin:0.4rem 0 0">
+              <li>Go to developer.spotify.com/dashboard, log in with your Spotify account, and click Create app.</li>
+              <li>Under Redirect URIs, add exactly: <code id="sp-redirect" style="color:var(--ink);word-break:break-all"></code></li>
+              <li>Tick Web API, agree to the terms, and save.</li>
+              <li>Copy the Client ID (32 letters and numbers, not a web address) and paste it above.</li>
+            </ol>
+          </details>
         </div>
         <div class="row-actions" style="margin-top:0.6rem">
           <button class="act" id="sp-connect">Connect Spotify</button>
@@ -890,10 +909,64 @@ function drawTags() {
    After you save a day, the page asks Open-Meteo (a free weather
    service, no account needed) what the weather was in Pittsburgh that
    day: the high and low temperature, how much rain or snow fell, and
-   the general sky. To use another city, change the two numbers below
-   (latitude and longitude). Recent days come from the forecast service;
-   older ones from its historical archive. */
-const PLACE = { name: "Pittsburgh", lat: 40.4406, lon: -79.9959 };
+   the general sky. Recent days come from the forecast service; older
+   ones from its historical archive.
+
+   LOCATION: anyone using the page can set their own city under
+   "Weather location". Typing a city asks Open-Meteo's free place
+   search for matches; picking one saves its map position (latitude
+   and longitude) in this browser. Pittsburgh is the starting city.
+   Changing city affects days saved from then on; days already saved
+   keep the weather they had. */
+const PLACE_KEY = "outfit-grid-place";
+let PLACE = { name: "Pittsburgh, Pennsylvania", lat: 40.4406, lon: -79.9959 };
+try {
+  const savedPlace = JSON.parse(localStorage.getItem(PLACE_KEY) || "null");
+  if (savedPlace && typeof savedPlace.lat === "number") PLACE = savedPlace;
+} catch (e) {}
+
+function drawPlace() {
+  $("place-name").textContent = PLACE.name;
+}
+$("place-change").addEventListener("click", () => {
+  const form = $("place-form");
+  form.hidden = !form.hidden;
+  if (!form.hidden) $("place-input").focus();
+});
+/* Searches for the typed city and lists up to five matches to pick from. */
+async function searchPlace() {
+  const q = $("place-input").value.trim();
+  const list = $("place-results");
+  list.innerHTML = "";
+  if (q.length < 2) { $("place-msg").textContent = "Type at least two letters of a city."; return; }
+  $("place-msg").textContent = "Searching…";
+  try {
+    const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=5&language=en&format=json`);
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    const hits = data.results || [];
+    $("place-msg").textContent = hits.length ? "Pick your city:" : "No city by that name. Try another spelling.";
+    hits.forEach(h => {
+      const name = [h.name, h.admin1, h.country].filter(Boolean).join(", ");
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "tag"; b.textContent = name;
+      b.addEventListener("click", () => {
+        PLACE = { name, lat: h.latitude, lon: h.longitude };
+        try { localStorage.setItem(PLACE_KEY, JSON.stringify(PLACE)); } catch (e) {}
+        list.innerHTML = ""; $("place-input").value = "";
+        $("place-msg").textContent = "";
+        $("place-form").hidden = true;
+        drawPlace();
+      });
+      list.appendChild(b);
+    });
+  } catch (e) {
+    $("place-msg").textContent = "Couldn’t reach the place search. Check your connection and try again.";
+  }
+}
+$("place-search").addEventListener("click", searchPlace);
+$("place-input").addEventListener("keydown", e => { if (e.key === "Enter") searchPlace(); });
+drawPlace();
 
 /* Weather services describe the sky with code numbers; this turns
    them into five plain words. */
@@ -920,7 +993,7 @@ async function fillWeather(keys) {
   const host = ageDays > 80 ? "https://archive-api.open-meteo.com/v1/archive" : "https://api.open-meteo.com/v1/forecast";
   const url = `${host}?latitude=${PLACE.lat}&longitude=${PLACE.lon}` +
     `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code` +
-    `&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=America%2FNew_York` +
+    `&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto` +
     `&start_date=${sorted[0]}&end_date=${sorted[sorted.length - 1]}`;
   try {
     const res = await fetch(url);
@@ -1174,6 +1247,8 @@ function drawSpotify() {
   $("sp-sync").hidden = !connected;
   $("sp-disconnect").hidden = !connected;
   if (sp.clientId) $("sp-client").value = sp.clientId;
+  /* Shows this page's own address, which is what goes into Spotify. */
+  $("sp-redirect").textContent = redirectUri();
   if (!connected && !spNote.textContent) {
     spNote.textContent = location.protocol === "https:"
       ? "Connect to file what you listen to under each day."
@@ -1191,6 +1266,7 @@ function randomString(n) {
 
 $("sp-connect").addEventListener("click", async () => {
   const id = $("sp-client").value.trim();
+  if (/^https?:|\./.test(id)) { spNote.textContent = "That looks like a web address. Paste the Client ID instead: 32 letters and numbers from your Spotify app."; return; }
   if (!id) { $("sp-setup").hidden = false; spNote.textContent = "Paste your Spotify Client ID first."; $("sp-client").focus(); return; }
   if (!crypto.subtle) { spNote.textContent = "Spotify needs the page on a secure web address (https), like GitHub Pages."; return; }
   sp.clientId = id; saveSp();
